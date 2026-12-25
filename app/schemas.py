@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
-from .config import settings
+from .config import RERANKER_ALIAS, settings
 
 
 class ErrorResponse(BaseModel):
@@ -65,6 +65,88 @@ class EmbeddingsResponse(BaseModel):
     data: list[EmbeddingItem]
     usage: EmbeddingUsage
 
+
+class RerankRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: StrictStr
+    query: StrictStr
+    documents: list[StrictStr]
+
+
+class RerankItem(BaseModel):
+    object: Literal["result"]
+    index: int
+    score: float
+
+
+class RerankUsage(BaseModel):
+    candidates: int
+
+
+class RerankResponse(BaseModel):
+    object: Literal["list"]
+    model: str
+    data: list[RerankItem]
+    usage: RerankUsage
+
+
+class NerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: StrictStr
+
+
+class NerEntity(BaseModel):
+    text: str
+    label: str
+    start_char: int
+    end_char: int
+
+
+class NerUsage(BaseModel):
+    entities: int
+
+
+class NerResponse(BaseModel):
+    object: Literal["list"]
+    model: str
+    data: list[NerEntity]
+    usage: NerUsage
+
+
+RERANK_REQUEST_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["model", "query", "documents"],
+    "properties": {
+        "model": {"type": "string", "enum": [RERANKER_ALIAS]},
+        "query": {"type": "string", "minLength": 1, "maxLength": settings.max_chars_per_text},
+        "documents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": settings.max_rerank_candidates_per_request,
+            "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": settings.max_chars_per_text,
+            },
+        },
+    },
+    "additionalProperties": False,
+}
+
+NER_REQUEST_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["text"],
+    "properties": {
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": settings.max_ner_chars_per_text,
+        },
+    },
+    "additionalProperties": False,
+}
 
 EMBEDDING_REQUEST_SCHEMA: dict[str, object] = {
     "oneOf": [

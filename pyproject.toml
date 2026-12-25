@@ -1,11 +1,12 @@
 [project]
 name = "embedding-inference-service"
-version = "1.0.0"
+version = "1.1.0"
 description = "Bounded CPU embedding inference API"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "fastapi==0.165.0",
     "sentence-transformers==6.3.0",
+    "spacy==3.8.21",
     "torch==2.15.0",
     "uvicorn==0.54.0",
 ]

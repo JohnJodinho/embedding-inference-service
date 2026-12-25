@@ -1,7 +1,8 @@
 """Model loading, validation and encoding.
 
 Each model is loaded exactly once (in FastAPI lifespan) and kept in memory for
-the life of the process. Encoding runs on CPU only.
+the life of the process. Encoding runs on CPU only. The reranker
+(cross-encoder) and the NER pipeline (spaCy) follow the same load-once rule.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from typing import Final
 
 import torch
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import CrossEncoder, SentenceTransformer
 
 from .config import (
     BGE_DIMENSIONS,
@@ -23,6 +24,12 @@ from .config import (
     MINILM_DIMENSIONS,
     MINILM_MODEL_ID,
     MINILM_REVISION,
+    NER_LABELS,
+    NER_MODEL_ID,
+    NER_MODEL_VERSION,
+    RERANKER_MAX_SEQ_LENGTH,
+    RERANKER_MODEL_ID,
+    RERANKER_REVISION,
     get_model_config,
     settings,
 )
@@ -41,6 +48,8 @@ class ModelHandle:
 
 
 _MODEL_CACHE: Final[dict[str, ModelHandle]] = {}
+_RERANKER_HANDLE: CrossEncoder | None = None
+_NER_HANDLE: object | None = None
 
 
 class ModelNotReadyError(RuntimeError):
@@ -49,7 +58,11 @@ class ModelNotReadyError(RuntimeError):
 
 def models_ready() -> bool:
     """Return whether every registered model has been loaded successfully."""
-    return all(alias in _MODEL_CACHE for alias in MODEL_REGISTRY)
+    return (
+        all(alias in _MODEL_CACHE for alias in MODEL_REGISTRY)
+        and _RERANKER_HANDLE is not None
+        and _NER_HANDLE is not None
+    )
 
 
 def load_model(alias: str) -> ModelHandle:
@@ -101,6 +114,94 @@ def get_model(alias: str) -> ModelHandle:
     if alias not in _MODEL_CACHE:
         raise ModelNotReadyError(f"Model {alias} is not loaded")
     return _MODEL_CACHE[alias]
+
+
+def load_reranker() -> CrossEncoder:
+    """Load the cross-encoder reranker once and cache it."""
+    global _RERANKER_HANDLE
+    if _RERANKER_HANDLE is not None:
+        return _RERANKER_HANDLE
+    log.info(
+        "model.loading",
+        alias="reranker",
+        model_id=RERANKER_MODEL_ID,
+        revision=RERANKER_REVISION,
+    )
+    try:
+        reranker = CrossEncoder(
+            RERANKER_MODEL_ID,
+            revision=RERANKER_REVISION,
+            device="cpu",
+            local_files_only=True,
+        )
+        reranker.max_seq_length = RERANKER_MAX_SEQ_LENGTH
+        probe = reranker.predict(
+            [("dimension check query", "dimension check text")],
+            batch_size=1,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+        )
+        probe_score = float(probe[0])
+        if not math.isfinite(probe_score):
+            raise ValueError("Reranker probe returned a non-finite score")
+        _RERANKER_HANDLE = reranker
+        log.info(
+            "model.loaded",
+            alias="reranker",
+            model_id=RERANKER_MODEL_ID,
+            revision=RERANKER_REVISION,
+            dimensions=None,
+        )
+        return reranker
+    except Exception as exc:  # noqa: BLE001 - startup must report any load failure
+        log.error("model.load_failed", alias="reranker", error_code="model_load_failed")
+        raise ModelNotReadyError("Failed to load reranker") from exc
+
+
+def get_reranker() -> CrossEncoder:
+    """Return the loaded reranker, or raise if not yet loaded."""
+    if _RERANKER_HANDLE is None:
+        raise ModelNotReadyError("Reranker is not loaded")
+    return _RERANKER_HANDLE
+
+
+def load_ner() -> object:
+    """Load the spaCy NER pipeline once and cache it."""
+    global _NER_HANDLE
+    if _NER_HANDLE is not None:
+        return _NER_HANDLE
+    log.info(
+        "model.loading",
+        alias="ner",
+        model_id=NER_MODEL_ID,
+        revision=NER_MODEL_VERSION,
+    )
+    try:
+        import spacy
+
+        nlp = spacy.load(NER_MODEL_ID)
+        probe = nlp("London")
+        if probe is None:
+            raise ValueError("NER probe returned no document")
+        _NER_HANDLE = nlp
+        log.info(
+            "model.loaded",
+            alias="ner",
+            model_id=NER_MODEL_ID,
+            revision=NER_MODEL_VERSION,
+            dimensions=None,
+        )
+        return nlp
+    except Exception as exc:  # noqa: BLE001 - startup must report any load failure
+        log.error("model.load_failed", alias="ner", error_code="model_load_failed")
+        raise ModelNotReadyError("Failed to load NER pipeline") from exc
+
+
+def get_ner() -> object:
+    """Return the loaded NER pipeline, or raise if not yet loaded."""
+    if _NER_HANDLE is None:
+        raise ModelNotReadyError("NER pipeline is not loaded")
+    return _NER_HANDLE
 
 
 def _to_vector(value) -> list[float]:
@@ -173,10 +274,80 @@ def validate_vector(vector: list[float], expected_dimensions: int) -> None:
         raise ValueError("Embedding contains non-finite value")
 
 
+def rerank_scores(
+    query: str,
+    documents: list[str],
+    batch_size: int,
+) -> list[float]:
+    """Score each (query, document) pair, preserving input order.
+
+    Scores are raw cross-encoder logits. Higher means more relevant. Callers
+    must sort by score; the service never reorders the input list itself.
+    """
+    reranker = get_reranker()
+    pairs = [(query, document) for document in documents]
+    raw = reranker.predict(
+        pairs,
+        batch_size=batch_size,
+        show_progress_bar=False,
+        convert_to_numpy=True,
+    )
+    scores = [float(value) for value in raw]
+    if len(scores) != len(documents):
+        raise ValueError("Reranker returned an unexpected number of scores")
+    if not all(math.isfinite(score) for score in scores):
+        raise ValueError("Reranker returned a non-finite score")
+    return scores
+
+
+def count_reranker_tokens(query: str, document: str) -> int:
+    """Count tokenizer tokens for one (query, document) pair, no truncation."""
+    reranker = get_reranker()
+    tokenizer = getattr(reranker, "tokenizer", None)
+    encode = getattr(tokenizer, "encode", None)
+    if not callable(encode):
+        raise ModelNotReadyError("Tokenizer for reranker is unavailable")
+    try:
+        token_ids = encode(query, document, add_special_tokens=True, truncation=False)
+    except TypeError:
+        token_ids = encode(query, add_special_tokens=True, truncation=False) + encode(
+            document, add_special_tokens=True, truncation=False
+        )
+    return len(token_ids)
+
+
+def extract_entities(text: str) -> list[dict[str, object]]:
+    """Return PERSON and ORG spans with character offsets for *text*."""
+    nlp = get_ner()
+    entities: list[dict[str, object]] = []
+    for ent in nlp(text).ents:
+        if ent.label_ not in NER_LABELS:
+            continue
+        entities.append(
+            {
+                "text": ent.text,
+                "label": ent.label_,
+                "start_char": ent.start_char,
+                "end_char": ent.end_char,
+            }
+        )
+    return entities
+
+
 def download_models() -> None:
-    """Download both pinned models into the HF cache (used at build time)."""
-    from sentence_transformers import SentenceTransformer
+    """Download all pinned models into the caches (used at build time)."""
+    from sentence_transformers import CrossEncoder, SentenceTransformer
 
     SentenceTransformer(MINILM_MODEL_ID, revision=MINILM_REVISION, device="cpu")
     SentenceTransformer(BGE_MODEL_ID, revision=BGE_REVISION, device="cpu")
-    log.info("models.downloaded", minilm=MINILM_MODEL_ID, bge=BGE_MODEL_ID)
+    CrossEncoder(RERANKER_MODEL_ID, revision=RERANKER_REVISION, device="cpu")
+    import spacy
+
+    spacy.load(NER_MODEL_ID)
+    log.info(
+        "models.downloaded",
+        minilm=MINILM_MODEL_ID,
+        bge=BGE_MODEL_ID,
+        reranker=RERANKER_MODEL_ID,
+        ner=NER_MODEL_ID,
+    )

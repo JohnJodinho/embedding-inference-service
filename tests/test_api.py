@@ -28,7 +28,7 @@ def test_openapi_documents_bearer_authentication():
     body_schema = request_body["content"]["application/json"]["schema"]
     assert len(body_schema["oneOf"]) == 2
     assert body_schema["oneOf"][0]["properties"]["input"]["anyOf"][1]["maxItems"] == 8
-    assert body_schema["oneOf"][1]["properties"]["input"]["anyOf"][1]["maxItems"] == 4
+    assert body_schema["oneOf"][1]["properties"]["input"]["anyOf"][1]["maxItems"] == 8
     assert "examples" in request_body["content"]["application/json"]
     assert "400" in schema["paths"]["/v1/embeddings"]["post"]["responses"]
     assert "413" in schema["paths"]["/v1/embeddings"]["post"]["responses"]
@@ -63,8 +63,7 @@ def test_models_list(client, rag_headers):
         assert item["dimensions"] == cfg["dimensions"]
         assert item["model_id"] == cfg["model_id"]
         assert item["revision"] == cfg["revision"]
-        expected_limit = 4 if item["alias"] == "bge-base-768-v1" else 8
-        assert item["max_input_texts"] == expected_limit
+        assert item["max_input_texts"] == 8
         assert item["max_tokens_per_text"] > 0
         assert item["max_chars_per_text"] > 0
 
@@ -142,7 +141,7 @@ def test_embeddings_bge_rejects_batch_above_model_limit(client, zit_headers):
         headers=zit_headers,
         json={
             "model": "bge-base-768-v1",
-            "input": ["one", "two", "three", "four", "five"],
+            "input": ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"],
             "input_type": "document",
         },
     )

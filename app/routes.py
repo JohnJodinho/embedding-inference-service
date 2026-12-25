@@ -36,7 +36,7 @@ async def live() -> PlainTextResponse:
     },
 )
 async def ready() -> JSONResponse | dict[str, str]:
-    """Report readiness only after both models and the worker are available."""
+    """Report readiness only after all models and the worker are available."""
     if models.models_ready() and scheduler.ready():
         return {"status": "ready"}
     return JSONResponse(status_code=503, content={"status": "not_ready"})
