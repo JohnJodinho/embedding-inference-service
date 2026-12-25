@@ -31,9 +31,10 @@ The service accepts the keys configured as Hugging Face Space Secrets:
 
 - `RAG_API_KEY`
 - `ZIT_API_KEY`
+- `NEXUS_API_KEY`
 
-Both configured keys currently authenticate to all protected endpoints and
-both model aliases. The key names identify the consuming client for
+All configured keys currently authenticate to all protected endpoints and
+all model aliases. The key names identify the consuming client for
 rate-limiting and logs; they do not restrict access to a particular model.
 Keep each key on a trusted server, store it in your application's secret
 manager or environment, and rotate it if exposed. Never put it in browser
@@ -49,8 +50,10 @@ and enter the raw key; Swagger adds the Bearer scheme.
 |---|---|---|---|
 | `GET` | `/health/live` | None | Process liveness; returns plain-text `ok` |
 | `GET` | `/health/ready` | None | Readiness; `200` when models and worker are ready, otherwise `503` |
-| `GET` | `/v1/models` | Bearer key | List model aliases, dimensions, and active input limits |
+| `GET` | `/v1/models` | Bearer key | List embedding aliases, dimensions, and active input limits |
 | `POST` | `/v1/embeddings` | Bearer key | Generate one or more embeddings |
+| `POST` | `/v1/rerank` | Bearer key | Score candidate texts against a query |
+| `POST` | `/v1/ner` | Bearer key | Extract PERSON and ORG spans from a text |
 | `GET` | `/metrics` | Bearer key | Read Prometheus-format process metrics |
 
 Use `/health/ready` for readiness checks before sending inference traffic.
@@ -73,7 +76,7 @@ The response contains a `data` array. Each model entry includes:
 - `max_input_texts`: maximum number of texts in one request
 - `max_tokens_per_text` and `max_chars_per_text`
 
-Current defaults are 8 texts per MiniLM request and 4 per BGE request. Read
+Current defaults are 8 texts per MiniLM request and 8 per BGE request. Read
 `max_input_texts` at runtime so a service configuration change does not require
 an application release.
 
@@ -83,6 +86,17 @@ an application release.
 |---|---:|---|---|
 | `minilm-384-v1` | 384 | Omit it or use `"text"` | Text is passed to the model unchanged |
 | `bge-base-768-v1` | 768 | Required: `"query"` or `"document"` | For queries, the service adds the BGE retrieval instruction; documents are passed without that instruction |
+
+MiniLM is deprecated. New clients must use BGE. MiniLM stays fully working
+until the real-estate backend migrates off it; its removal is gated on that
+migration being verified live.
+
+The reranker alias is `ms-marco-minilm-reranker-v1`
+(`cross-encoder/ms-marco-MiniLM-L-6-v2`). It scores a query against each
+candidate text and returns one score per candidate in input order. The NER
+alias is `spacy-en-core-web-sm-v1` (`en_core_web_sm` 3.8.0). It returns only
+PERSON and ORG spans. Neither alias appears in `/v1/models`, which lists
+embedding models only.
 
 For BGE, do not add the query instruction yourself. Select `"query"` for
 retrieval queries and `"document"` for passages being indexed. The API rejects
@@ -124,7 +138,7 @@ Unknown fields are rejected. Each input must contain non-whitespace text.
 The service applies all of these limits:
 
 - Per-call text count: reported as `max_input_texts` by `/v1/models` (defaults:
-  MiniLM 8, BGE 4).
+  MiniLM 8, BGE 8).
 - Characters per text: 2,048 by default.
 - Tokens per text: 512 by default, counted with the selected model's tokenizer.
   Special tokens and the BGE query instruction are included in the count.
@@ -174,7 +188,89 @@ curl --fail-with-body \
 For document embeddings, use `"input_type": "document"`. The maximum BGE input
 array length is available from `/v1/models`.
 
-## 6. Response format
+## 6. Rerank request
+
+Send JSON to `POST /v1/rerank` with `Content-Type: application/json`.
+
+```json
+{
+  "model": "ms-marco-minilm-reranker-v1",
+  "query": "What courses does ZIT offer?",
+  "documents": [
+    "ZIT offers software engineering courses.",
+    "The canteen opens at 8am."
+  ]
+}
+```
+
+### Fields
+
+| Field | Required | Type | Description |
+|---|---|---|---|
+| `model` | Yes | String | `ms-marco-minilm-reranker-v1` |
+| `query` | Yes | String | The question or search text; non-empty, at most 2,048 characters |
+| `documents` | Yes | Array of strings | 1 to 50 candidate texts; each non-empty, at most 2,048 characters |
+
+Unknown fields are rejected. Each query plus candidate pair must fit the
+512 token cross-encoder limit; over-limit pairs return `400 too_many_tokens`
+and are not truncated. Scores are raw cross-encoder logits, not
+probabilities. Higher means more relevant. The response keeps input order
+and gives each candidate an `index`, so sort by `score` in your application:
+
+```jsonc
+{
+  "object": "list",
+  "model": "ms-marco-minilm-reranker-v1",
+  "data": [
+    {"object": "result", "index": 0, "score": 8.42},
+    {"object": "result", "index": 1, "score": -3.17}
+  ],
+  "usage": {"candidates": 2}
+}
+```
+
+At most one rerank call scores at a time. Concurrent rerank calls wait for
+the slot within the 90 second request timeout; a call that waits too long
+returns `504`. Keep candidate counts at what the question needs, and do not
+send the same candidate list twice for one question.
+
+## 7. NER request
+
+Send JSON to `POST /v1/ner` with `Content-Type: application/json`.
+
+```json
+{
+  "text": "John Ibrahim works at Zibeh Institute of Technology in Jos."
+}
+```
+
+### Fields
+
+| Field | Required | Type | Description |
+|---|---|---|---|
+| `text` | Yes | String | One text, non-empty, at most 2,048 characters |
+
+Unknown fields are rejected. The response lists PERSON and ORG spans only.
+Other entity types the pipeline finds are dropped. Each span carries the
+span text, its label, and character offsets into the input text:
+
+```jsonc
+{
+  "object": "list",
+  "model": "spacy-en-core-web-sm-v1",
+  "data": [
+    {"text": "John Ibrahim", "label": "PERSON", "start_char": 0, "end_char": 12},
+    {"text": "Zibeh Institute of Technology", "label": "ORG", "start_char": 22, "end_char": 51}
+  ],
+  "usage": {"entities": 2}
+}
+```
+
+Verify each span against the input with its offsets before storing it.
+A text with no PERSON or ORG span returns an empty `data` array, not an
+error.
+
+## 8. Response format
 
 A successful request returns an object with:
 
@@ -213,7 +309,7 @@ normalized vectors, their dot product is equivalent to cosine similarity;
 otherwise normalize them in your application before using dot product as
 cosine similarity.
 
-## 7. Python integration example
+## 9. Python integration example
 
 This example discovers the active batch limit, splits a larger collection
 into valid requests, and preserves input order. Install `requests` in the
@@ -291,7 +387,11 @@ For MiniLM, call `embed_texts(texts, model="minilm-384-v1")` and omit
 checkpointing or retrying at the application level if redoing earlier chunks
 would be expensive.
 
-## 8. Status codes, errors, and retries
+## 10. Status codes, errors, and retries
+
+Rerank and NER use the same status codes and error shapes as embeddings.
+Authentication failures use FastAPI's `detail` field; validation and
+overload errors use a JSON `error` field.
 
 | Status | Meaning | Client action |
 |---:|---|---|
@@ -316,7 +416,7 @@ receive `503` if the inference queue is full. `Retry-After` is supplied for
 rate limiting and some readiness/queue errors; otherwise use a short,
 bounded exponential backoff with jitter. Avoid unlimited retries.
 
-## 9. Operational integration guidance
+## 11. Operational integration guidance
 
 - Check `/health/ready` during startup and after transient service errors.
 - Reuse an HTTP connection/session; set a client timeout longer than the
@@ -329,6 +429,9 @@ do not respond to `503` by immediately increasing parallel requests.
   and jitter so multiple clients do not retry simultaneously.
 - For BGE retrieval, embed corpus passages with `input_type: "document"` and
   search text with `input_type: "query"`.
+- For rerank, send one call per question with all candidates in it; do not
+  fan out one call per candidate. Sort the returned scores in your
+  application and keep the top candidates only.
 - Store the model alias and vector dimension alongside each vector. Do not
   compare vectors from different models or dimensions.
 - Treat `/metrics` as an authenticated operational endpoint, not an
@@ -336,7 +439,7 @@ do not respond to `503` by immediately increasing parallel requests.
 - Use the response `X-Request-ID` header when contacting the service operator
   about a failed request. Do not include API keys in support messages.
 
-## 10. Troubleshooting
+## 12. Troubleshooting
 
 ### `401 Unauthorized`
 
@@ -347,7 +450,14 @@ is current and configured as a Space Secret. Health routes do not need a key;
 ### `400 too_many_texts`
 
 The array exceeds the model's `max_input_texts`. Read the current limit from
-`/v1/models` and split the input into smaller calls.
+`/v1/models` and split the input into smaller calls. For rerank, the limit
+is 50 candidate documents per call.
+
+### `400 unknown_model`
+
+The `model` value is not a supported alias. Use `minilm-384-v1` or
+`bge-base-768-v1` for embeddings, `ms-marco-minilm-reranker-v1` for rerank,
+and no `model` field for NER.
 
 ### `400 too_many_tokens` or `400 text_too_long`
 

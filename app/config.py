@@ -26,6 +26,32 @@ BGE_QUERY_INSTRUCTION: Final[str] = "Represent this sentence for searching relev
 
 MAX_SEQ_LENGTH: Final[int] = 512
 
+# ---------------------------------------------------------------------------
+# Reranker registry (cross-encoder, not an embedding model)
+# ---------------------------------------------------------------------------
+
+RERANKER_ALIAS: Final[str] = "ms-marco-minilm-reranker-v1"
+RERANKER_MODEL_ID: Final[str] = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+RERANKER_REVISION: Final[str] = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
+RERANKER_LICENSE: Final[str] = "apache-2.0"
+# Cross-encoder input is one query plus one candidate, truncated by the
+# tokenizer at this length. Keep it at the model sequence limit.
+RERANKER_MAX_SEQ_LENGTH: Final[int] = 512
+
+# ---------------------------------------------------------------------------
+# NER registry (spaCy pipeline, not an embedding model)
+# ---------------------------------------------------------------------------
+
+NER_ALIAS: Final[str] = "spacy-en-core-web-sm-v1"
+NER_MODEL_ID: Final[str] = "en_core_web_sm"
+NER_MODEL_VERSION: Final[str] = "3.8.0"
+NER_MODEL_WHEEL_SHA256: Final[str] = (
+    "1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85"
+)
+NER_LICENSE: Final[str] = "mit"
+# Only these labels are returned. Other spaCy labels are dropped.
+NER_LABELS: Final[tuple[str, ...]] = ("PERSON", "ORG")
+
 MODEL_REGISTRY: Final[dict[str, dict]] = {
     "minilm-384-v1": {
         "alias": "minilm-384-v1",
@@ -82,21 +108,28 @@ def _env_str(name: str, default: str) -> str:
 class Settings:
     rag_api_key: str = _env_str("RAG_API_KEY", "")
     zit_api_key: str = _env_str("ZIT_API_KEY", "")
+    nexus_api_key: str = _env_str("NEXUS_API_KEY", "")
     minilm_queue_capacity: int = _env_int("MINILM_QUEUE_CAPACITY", 32)
     bge_queue_capacity: int = _env_int("BGE_QUEUE_CAPACITY", 32)
     max_batch_size: int = _env_int("MAX_BATCH_SIZE", 8)
     micro_batch_window_ms: int = _env_int("MICRO_BATCH_WINDOW_MS", 200)
     rag_rate_limit_per_min: int = _env_int("RAG_RATE_LIMIT_PER_MIN", 60)
     zit_rate_limit_per_min: int = _env_int("ZIT_RATE_LIMIT_PER_MIN", 60)
+    nexus_rate_limit_per_min: int = _env_int("NEXUS_RATE_LIMIT_PER_MIN", 60)
     request_timeout_seconds: int = _env_int("REQUEST_TIMEOUT_SECONDS", 90)
     inference_timeout_seconds: int = _env_int("INFERENCE_TIMEOUT_SECONDS", 60)
     torch_num_threads: int = _env_int("TORCH_NUM_THREADS", 2)
     torch_num_interop_threads: int = _env_int("TORCH_NUM_INTEROP_THREADS", 1)
     max_request_bytes: int = _env_int("MAX_REQUEST_BYTES", 262_144)  # 256 KiB
     max_texts_per_request: int = _env_int("MAX_TEXTS_PER_REQUEST", 8)
-    max_bge_texts_per_request: int = _env_int("MAX_BGE_TEXTS_PER_REQUEST", 4)
+    max_bge_texts_per_request: int = _env_int("MAX_BGE_TEXTS_PER_REQUEST", 8)
     max_chars_per_text: int = _env_int("MAX_CHARS_PER_TEXT", 2048)
     max_tokens_per_text: int = _env_int("MAX_TOKENS_PER_TEXT", 512)
+    max_rerank_candidates_per_request: int = _env_int(
+        "MAX_RERANK_CANDIDATES_PER_REQUEST", 50
+    )
+    rerank_batch_size: int = _env_int("RERANK_BATCH_SIZE", 16)
+    max_ner_chars_per_text: int = _env_int("MAX_NER_CHARS_PER_TEXT", 2048)
 
     def __post_init__(self) -> None:
         positive_values = (
@@ -114,6 +147,10 @@ class Settings:
             "max_tokens_per_text",
             "rag_rate_limit_per_min",
             "zit_rate_limit_per_min",
+            "nexus_rate_limit_per_min",
+            "max_rerank_candidates_per_request",
+            "rerank_batch_size",
+            "max_ner_chars_per_text",
         )
         for field_name in positive_values:
             if getattr(self, field_name) <= 0:

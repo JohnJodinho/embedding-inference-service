@@ -11,6 +11,11 @@ from app.config import (
     MINILM_MODEL_ID,
     MINILM_REVISION,
     MODEL_REGISTRY,
+    NER_LABELS,
+    NER_MODEL_ID,
+    NER_MODEL_VERSION,
+    RERANKER_MODEL_ID,
+    RERANKER_REVISION,
     get_model_config,
 )
 
@@ -30,6 +35,27 @@ def test_bge_registry_values():
     assert BGE_DIMENSIONS == 768
     assert len(BGE_REVISION) == 40
     assert BGE_QUERY_INSTRUCTION == "Represent this sentence for searching relevant passages: "
+
+
+def test_reranker_registry_values():
+    assert RERANKER_MODEL_ID == "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    assert len(RERANKER_REVISION) == 40  # full SHA-1
+    assert RERANKER_REVISION == "233902d25c440f23af6f7d6e94d2946bac0bee0a"
+
+
+def test_ner_registry_values():
+    assert NER_MODEL_ID == "en_core_web_sm"
+    assert NER_MODEL_VERSION == "3.8.0"
+    assert NER_LABELS == ("PERSON", "ORG")
+
+
+def test_nexus_key_and_limits_have_defaults():
+    from app.config import settings
+
+    assert settings.nexus_rate_limit_per_min == 60
+    assert settings.max_rerank_candidates_per_request == 50
+    assert settings.rerank_batch_size == 16
+    assert settings.max_ner_chars_per_text == 2048
 
 
 def test_get_model_config_unknown_alias():

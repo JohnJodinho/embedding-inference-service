@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 import app.embeddings_api as embeddings_api_module
 import app.models as models_module
+import app.rerank_ner_api as rerank_ner_api_module
 import app.routes as routes_module
 import app.security as security_module
 from app.config import settings
@@ -18,6 +19,30 @@ from app.scheduler import InferenceResult
 
 _TEST_RAG_KEY: Final[str] = "rag-test-key"
 _TEST_ZIT_KEY: Final[str] = "zit-test-key"
+_TEST_NEXUS_KEY: Final[str] = "nexus-test-key"
+
+
+def _fake_rerank_scores(query, documents, batch_size):  # noqa: ARG001
+    return [round(1.0 - index * 0.1, 2) for index in range(len(documents))]
+
+
+def _fake_extract_entities(text):
+    entities = []
+    for name, label in (
+        ("John Ibrahim", "PERSON"),
+        ("Zibeh Institute of Technology", "ORG"),
+    ):
+        start = text.find(name)
+        if start >= 0:
+            entities.append(
+                {
+                    "text": name,
+                    "label": label,
+                    "start_char": start,
+                    "end_char": start + len(name),
+                }
+            )
+    return entities
 
 
 class _FakeModel:
@@ -63,6 +88,9 @@ class _FakeScheduler:
 
 @pytest.fixture(autouse=True)
 def _set_test_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.security import rate_limiter
+
+    rate_limiter._buckets.clear()
     monkeypatch.setattr(
         security_module,
         "settings",
@@ -70,6 +98,7 @@ def _set_test_keys(monkeypatch: pytest.MonkeyPatch) -> None:
             settings,
             rag_api_key=_TEST_RAG_KEY,
             zit_api_key=_TEST_ZIT_KEY,
+            nexus_api_key=_TEST_NEXUS_KEY,
         ),
     )
 
@@ -80,6 +109,8 @@ def client(monkeypatch: pytest.MonkeyPatch):
     fake_scheduler = _FakeScheduler()
     fake_scheduler.start()
     monkeypatch.setattr(main_module, "load_model", lambda alias: None)
+    monkeypatch.setattr(main_module, "load_reranker", lambda: None)
+    monkeypatch.setattr(main_module, "load_ner", lambda: None)
     monkeypatch.setattr(main_module, "scheduler", fake_scheduler)
     monkeypatch.setattr(embeddings_api_module, "scheduler", fake_scheduler)
     monkeypatch.setattr(routes_module, "scheduler", fake_scheduler)
@@ -88,6 +119,19 @@ def client(monkeypatch: pytest.MonkeyPatch):
         "count_tokens",
         lambda alias, text: len(text.split()),
     )
+    monkeypatch.setattr(
+        rerank_ner_api_module,
+        "count_reranker_tokens",
+        lambda query, document: len(query.split()) + len(document.split()),
+    )
+    monkeypatch.setattr(
+        rerank_ner_api_module, "rerank_scores", _fake_rerank_scores
+    )
+    monkeypatch.setattr(
+        rerank_ner_api_module, "extract_entities", _fake_extract_entities
+    )
+    monkeypatch.setattr(models_module, "_RERANKER_HANDLE", object())
+    monkeypatch.setattr(models_module, "_NER_HANDLE", object())
     monkeypatch.setitem(
         models_module._MODEL_CACHE,
         "minilm-384-v1",
@@ -100,6 +144,11 @@ def client(monkeypatch: pytest.MonkeyPatch):
     )
     with TestClient(main_module.app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def nexus_headers() -> dict[str, str]:
+    return {"Authorization": f"Bearer {_TEST_NEXUS_KEY}"}
 
 
 @pytest.fixture

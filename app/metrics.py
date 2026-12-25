@@ -9,6 +9,8 @@ from typing import Final
 MODEL_ALIASES: Final[tuple[str, ...]] = (
     "minilm-384-v1",
     "bge-base-768-v1",
+    "ms-marco-minilm-reranker-v1",
+    "spacy-en-core-web-sm-v1",
 )
 HISTOGRAM_BUCKETS_SECONDS: Final[tuple[float, ...]] = (
     0.005,
@@ -61,6 +63,10 @@ class Metrics:
     model_load_failures: int = 0
     inference_errors: int = 0
     embeddings_total: int = 0
+    rerank_total: int = 0
+    rerank_candidates_total: int = 0
+    ner_total: int = 0
+    ner_entities_total: int = 0
     queue_depths: dict[str, int] = field(
         default_factory=lambda: {alias: 0 for alias in MODEL_ALIASES}
     )
@@ -106,6 +112,16 @@ class Metrics:
     def inc_embeddings(self, count: int) -> None:
         with self._lock:
             self.embeddings_total += count
+
+    def inc_rerank(self, candidates: int) -> None:
+        with self._lock:
+            self.rerank_total += 1
+            self.rerank_candidates_total += candidates
+
+    def inc_ner(self, entities: int) -> None:
+        with self._lock:
+            self.ner_total += 1
+            self.ner_entities_total += entities
 
     def set_queue_depth(self, alias: str, depth: int) -> None:
         if alias not in self.queue_depths or depth < 0:
@@ -157,6 +173,10 @@ class Metrics:
                 "model_load_failures": self.model_load_failures,
                 "inference_errors": self.inference_errors,
                 "embeddings_total": self.embeddings_total,
+                "rerank_total": self.rerank_total,
+                "rerank_candidates_total": self.rerank_candidates_total,
+                "ner_total": self.ner_total,
+                "ner_entities_total": self.ner_entities_total,
             }
 
     def prometheus_text(self) -> str:
@@ -180,6 +200,14 @@ class Metrics:
                 f"inference_errors {self.inference_errors}",
                 "# TYPE embeddings_total counter",
                 f"embeddings_total {self.embeddings_total}",
+                "# TYPE rerank_total counter",
+                f"rerank_total {self.rerank_total}",
+                "# TYPE rerank_candidates_total counter",
+                f"rerank_candidates_total {self.rerank_candidates_total}",
+                "# TYPE ner_total counter",
+                f"ner_total {self.ner_total}",
+                "# TYPE ner_entities_total counter",
+                f"ner_entities_total {self.ner_entities_total}",
                 "# TYPE embedding_queue_depth gauge",
             ]
             for alias, depth in self.queue_depths.items():

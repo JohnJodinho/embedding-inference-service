@@ -31,6 +31,13 @@ def test_authenticate_zit_key(zit_headers):
     assert authenticate(FakeRequest(), None) == "zit"
 
 
+def test_authenticate_nexus_key(nexus_headers):
+    class FakeRequest:
+        headers = {"authorization": nexus_headers["Authorization"]}
+
+    assert authenticate(FakeRequest(), None) == "nexus"
+
+
 def test_bearer_scheme_is_case_insensitive(rag_headers):
     class FakeRequest:
         headers = {"authorization": rag_headers["Authorization"].replace("Bearer", "bearer")}
@@ -77,6 +84,7 @@ def test_authenticate_rejects_empty_configured_keys(monkeypatch):
             security_module.settings,
             rag_api_key="",
             zit_api_key="",
+            nexus_api_key="",
         ),
     )
 
@@ -91,6 +99,20 @@ def test_authenticate_rejects_empty_configured_keys(monkeypatch):
         assert exc.status_code == 401
         return
     raise AssertionError("expected 401 when API keys are not configured")
+
+
+def test_rate_limiter_uses_nexus_limit(monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(
+        security_module,
+        "settings",
+        replace(security_module.settings, nexus_rate_limit_per_min=2),
+    )
+    rate_limiter._buckets.clear()
+    assert rate_limiter.check("nexus") is True
+    assert rate_limiter.check("nexus") is True
+    assert rate_limiter.check("nexus") is False
 
 
 def test_rate_limiter_allows_and_blocks():

@@ -1,7 +1,7 @@
 """Authentication, rate limiting and input validation.
 
-Two distinct client secrets (RAG, ZIT) are compared in constant time. Keys come
-from Hugging Face Space Secrets at runtime and are never logged.
+Three distinct client secrets (RAG, ZIT, Nexus) are compared in constant time.
+Keys come from Hugging Face Space Secrets at runtime and are never logged.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from .metrics import metrics
 
 bearer_auth: Final[HTTPBearer] = HTTPBearer(
     scheme_name="BearerAuth",
-    description="Use a configured RAG_API_KEY or ZIT_API_KEY.",
+    description="Use a configured RAG_API_KEY, ZIT_API_KEY or NEXUS_API_KEY.",
     auto_error=False,
 )
 
@@ -46,7 +46,7 @@ def resolve_api_key(request: Request) -> str:
 
 
 def authenticate(request: Request, client_id: str | None) -> str:
-    """Validate the API key and return the client label ('rag' or 'zit').
+    """Validate the API key and return the client label ('rag', 'zit' or 'nexus').
 
     Raises HTTPException(401) on missing/unknown keys.
     """
@@ -73,6 +73,10 @@ def authenticate(request: Request, client_id: str | None) -> str:
         client_label = "rag"
     elif settings.zit_api_key and constant_time_compare(api_key, settings.zit_api_key):
         client_label = "zit"
+    elif settings.nexus_api_key and constant_time_compare(
+        api_key, settings.nexus_api_key
+    ):
+        client_label = "nexus"
     else:
         metrics.inc_auth_failure()
         metrics.inc_request(ok=False)
@@ -150,11 +154,10 @@ class RateLimiter:
         with self._lock:
             bucket = self._buckets.get(client_label)
             if bucket is None:
-                rpm = (
-                    settings.zit_rate_limit_per_min
-                    if client_label == "zit"
-                    else settings.rag_rate_limit_per_min
-                )
+                rpm = {
+                    "zit": settings.zit_rate_limit_per_min,
+                    "nexus": settings.nexus_rate_limit_per_min,
+                }.get(client_label, settings.rag_rate_limit_per_min)
                 capacity = max(1, rpm)
                 bucket = _TokenBucket(capacity=capacity, fill_rate=rpm / 60.0)
                 self._buckets[client_label] = bucket

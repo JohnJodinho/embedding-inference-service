@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # Stage 1: build + test
 #   - installs pinned dependencies
-#   - downloads both pinned model revisions into the HF cache
+#   - downloads pinned embedding models, the pinned reranker and the pinned
+#     spaCy NER pipeline into the caches
 #   - runs the full pytest suite (fails the build if any test fails)
 # ---------------------------------------------------------------------------
 FROM python:3.11-slim AS build
@@ -24,11 +25,21 @@ RUN uv sync --frozen --no-dev --no-default-groups
 # Keep model revisions in the Python registry as the single source of truth.
 COPY app/__init__.py app/config.py ./app/
 
-# Download both pinned models during the Hugging Face build (not locally).
+# Download pinned embedding models during the Hugging Face build (not locally).
 RUN python -c "from sentence_transformers import SentenceTransformer; \
     from app.config import MODEL_REGISTRY; \
     [SentenceTransformer(cfg['model_id'], revision=cfg['revision'], device='cpu') \
      for cfg in MODEL_REGISTRY.values()]"
+
+# Download the pinned cross-encoder reranker the same way.
+RUN python -c "from sentence_transformers import CrossEncoder; \
+    from app.config import RERANKER_MODEL_ID, RERANKER_REVISION; \
+    CrossEncoder(RERANKER_MODEL_ID, revision=RERANKER_REVISION, device='cpu')"
+
+# Install the pinned spaCy NER pipeline wheel. The sha256 fragment is checked
+# by pip, so rebuilds cannot silently pick up a different pipeline release.
+RUN python -m pip install --no-cache-dir \
+    "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85"
 
 # Keep test tooling out of the runtime environment.
 RUN uv export --frozen --only-group test --no-emit-project \
